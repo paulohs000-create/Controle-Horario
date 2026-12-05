@@ -2,43 +2,74 @@
 {% block title %}Funcionárias - Ponto{% endblock %}
 {% block content %}
 
-<div class="card">
+<style>
+  .employee-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+  .employee-heading h3 { margin:0; }
+  .employee-tabs { margin-top:12px; }
+  .employee-tabs summary { cursor:pointer; padding:12px 0; font-weight:700; color:#1e40af; }
+  .schedule-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:8px; padding:0; border:0; margin:14px 0; }
+  .schedule-day { background:#f3f6fb; border-radius:8px; padding:8px 10px 10px; min-width:0; }
+  .schedule-check { display:flex; gap:8px; align-items:center; min-height:42px; margin:0; cursor:pointer; }
+  .schedule-check input { width:20px; height:20px; margin:0; }
+  .schedule-date { margin-bottom:12px; }
+</style>
+<section class="card">
   <h2>Funcionárias</h2>
-  <p class="muted">
-    Cargas em minutos (480=8h, 2400=40h). Desmarque <strong>Ativa</strong> para ocultar a funcionária do tablet, dashboard, semana e relatório sem apagar o histórico.
-  </p>
-</div>
-
-<div class="card">
-  <table class="mobile-card-table">
-    <thead>
-      <tr>
-        <th>ID</th>
-        <th>Nome</th>
-        <th>Carga dia (min)</th>
-        <th>Carga semana (min)</th>
-        <th>Ativa</th>
-        <th>Salvar</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for e in employees %}
-      <tr {% if not e.active %}style="opacity:.55;"{% endif %}>
-        <td data-label="ID">
-          <form id="employee-{{ e.id }}" method="post" action="{{ url_for('employees_update', emp_id=e.id) }}"></form>
-          <strong>{{ e.id }}</strong>
-        </td>
-        <td data-label="Nome"><input form="employee-{{ e.id }}" name="name" value="{{ e.name }}" aria-label="Nome de {{ e.name }}" /></td>
-        <td data-label="Carga dia (min)"><input form="employee-{{ e.id }}" name="daily_minutes" inputmode="numeric" value="{{ e.daily_minutes }}" aria-label="Carga diária de {{ e.name }}" /></td>
-        <td data-label="Carga semana (min)"><input form="employee-{{ e.id }}" name="weekly_minutes" inputmode="numeric" value="{{ e.weekly_minutes }}" aria-label="Carga semanal de {{ e.name }}" /></td>
-        <td data-label="Ativa">
-          <input form="employee-{{ e.id }}" type="checkbox" name="active" {% if e.active %}checked{% endif %} style="width:24px; height:24px;" aria-label="Funcionária ativa">
-        </td>
-        <td data-label=""><button form="employee-{{ e.id }}" class="btn btn-primary" type="submit">Salvar</button></td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
-
+  <form method="get" class="form-grid schedule-date" action="{{ url_for('employees') }}">
+    <div><label for="schedule_week">Consultar escala da semana</label>
+      <input id="schedule_week" type="date" name="effective_week" value="{{ edit_week }}">
+    </div>
+    <div><button class="btn btn-primary btn-mobile-full" type="submit">Carregar escala</button></div>
+  </form>
+  <p class="muted">A escala semanal e o valor da hora extra são usados na Calculadora Semanal a partir da data de início escolhida.</p>
+</section>
+{% for e in employees %}
+  {% set minutes, target, rate = schedules[e.id] %}
+  <section class="card">
+    <div class="employee-heading">
+      <h3>{{ e.name }}</h3>
+      <span class="muted">€ {{ rate_input(rate) }}/h · {{ target // 60 }}h{{ '%02d'|format(target % 60) }} semanais{% if not e.active %} · Inativa{% endif %}</span>
+    </div>
+    <details class="employee-tabs">
+      <summary>Escala e hora extra</summary>
+      <form method="post" action="{{ url_for('employees_schedule', emp_id=e.id) }}">
+        <input type="hidden" name="time_admin_token" value="{{ time_admin_token }}">
+        <div class="form-grid">
+          <div><label for="effective-{{ e.id }}">Início da vigência</label>
+            <input id="effective-{{ e.id }}" type="date" name="effective_week" value="{{ edit_week }}" required>
+          </div>
+          <div><label for="rate-{{ e.id }}">Valor da hora extra (€)</label>
+            <input id="rate-{{ e.id }}" name="extra_rate" inputmode="decimal" value="{{ rate_input(rate) }}" required>
+          </div>
+        </div>
+        <fieldset class="schedule-grid">
+          <legend>Dias de trabalho</legend>
+          {% for weekday in weekdays %}
+            {% set i = loop.index0 %}
+            <div class="schedule-day">
+              <label class="schedule-check"><input type="checkbox" name="workday_{{ i }}" {% if minutes[i] %}checked{% endif %}>{{ weekday }}</label>
+              <label class="muted" for="minutes-{{ e.id }}-{{ i }}">Minutos previstos</label>
+              <input id="minutes-{{ e.id }}-{{ i }}" type="number" min="1" max="1440" name="minutes_{{ i }}" value="{{ minutes[i] or e.daily_minutes or 480 }}">
+            </div>
+          {% endfor %}
+        </fieldset>
+        <p class="muted">A meta é a soma dos dias marcados. 480 minutos equivalem a 8h. Selecione a segunda-feira para iniciar uma nova escala.</p>
+        <button class="btn btn-primary btn-mobile-full" type="submit">Salvar escala e valor</button>
+      </form>
+    </details>
+    <details class="employee-tabs">
+      <summary>Cadastro</summary>
+      <form method="post" action="{{ url_for('employees_update', emp_id=e.id) }}">
+        <div class="form-grid">
+          <div><label for="name-{{ e.id }}">Nome</label><input id="name-{{ e.id }}" name="name" value="{{ e.name }}" required></div>
+          <div><label for="daily-{{ e.id }}">Carga diária de referência (min)</label><input id="daily-{{ e.id }}" name="daily_minutes" inputmode="numeric" value="{{ e.daily_minutes }}"></div>
+          <div><label for="weekly-{{ e.id }}">Carga semanal de referência (min)</label><input id="weekly-{{ e.id }}" name="weekly_minutes" inputmode="numeric" value="{{ e.weekly_minutes }}"></div>
+        </div>
+        <label class="schedule-check"><input type="checkbox" name="active" {% if e.active %}checked{% endif %}>Ativa</label>
+        <p class="muted">Ao desativar, a funcionária sai das listas de trabalho e o histórico fica guardado.</p>
+        <button class="btn btn-primary btn-mobile-full" type="submit">Salvar cadastro</button>
+      </form>
+    </details>
+  </section>
+{% endfor %}
 {% endblock %}

@@ -1,9 +1,11 @@
 import os
+from secrets import compare_digest, token_urlsafe
 from datetime import datetime, date, timedelta, timezone, time
 from zoneinfo import ZoneInfo
 from functools import wraps
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from flask import Flask, render_template, request, redirect, url_for, flash, abort
+from flask import Flask, render_template, request, redirect, url_for, flash, abort, session
 from flask_login import (
     LoginManager,
     UserMixin,
@@ -16,6 +18,7 @@ from sqlalchemy import (
     create_engine,
     Column,
     Integer,
+    JSON,
     String,
     DateTime,
     Boolean,
@@ -33,6 +36,8 @@ from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 # Config
 # -----------------------------------------------------------------------------
 APP_TZ = ZoneInfo("Europe/Lisbon")
+WEEKDAYS = ("Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo")
+DEFAULT_RATE_CENTS = 700
 
 
 def utcnow():
@@ -190,6 +195,28 @@ class DailyAdjustment(Base):
     employee = relationship("Employee", back_populates="adjustments")
 
 
+class WorkSchedule(Base):
+    __tablename__ = "work_schedules"
+
+    employee_id = Column(Integer, ForeignKey("employees.id"), primary_key=True)
+    effective_week = Column(String(10), primary_key=True)
+    day_minutes = Column(JSON, nullable=False)
+    rate_cents = Column(Integer, nullable=False)
+
+
+class PayrollWeek(Base):
+    __tablename__ = "payroll_weeks"
+
+    employee_id = Column(Integer, ForeignKey("employees.id"), primary_key=True)
+    week = Column(String(10), primary_key=True)
+    swap_from = Column(Integer, nullable=True)
+    swap_to = Column(Integer, nullable=True)
+    carry_missing = Column(Boolean, nullable=False, default=False)
+    closed = Column(Boolean, nullable=False, default=False)
+    balance_after = Column(Integer, nullable=True)
+    settings_at_close = Column(JSON, nullable=True)
+
+
 # -----------------------------------------------------------------------------
 # Schema upgrade (sem Alembic)
 # -----------------------------------------------------------------------------
@@ -259,19 +286,9 @@ def seed_default_users_and_employees():
                     db.add(Employee(name=n, daily_minutes=480, weekly_minutes=2250, active=True))
                 else:
                     db.add(Employee(name=n, daily_minutes=480, weekly_minutes=2400, active=(n != "Sueli")))
-            elif n == "Regina":
-                # Regina passou a ser funcionária fixa com jornada semanal de 37h30.
-                e.daily_minutes = 480
-                e.weekly_minutes = 2250
-                e.active = True
-
-        # Josi: 39h30 semanais; não altera o histórico de pontos.
+        # Josi: 39h30 semanais na criação do cadastro.
         josi = db.execute(select(Employee).where(Employee.name == "Josi")).scalar_one_or_none()
-        if josi:
-            josi.daily_minutes = 480
-            josi.weekly_minutes = 2370
-            josi.active = True
-        else:
+        if not josi:
             db.add(Employee(name="Josi", daily_minutes=480, weekly_minutes=2370, active=True))
 
         db.commit()
@@ -360,7 +377,11 @@ def get_or_create_adjustment(db, emp_id: int, day_local: date) -> DailyAdjustmen
 
 
 def worked_minutes_gross_in_range(db, emp_id: int, start_utc: datetime, end_utc: datetime) -> int:
-    punches = db.execute(
+    return gross_minutes_from_punches(punches_in_range(db, emp_id, start_utc, end_utc))
+
+
+def punches_in_range(db, emp_id, start_utc, end_utc):
+    return db.execute(
         select(Punch)
         .where(Punch.employee_id == emp_id)
         .where(Punch.at_utc >= start_utc)
@@ -368,6 +389,8 @@ def worked_minutes_gross_in_range(db, emp_id: int, start_utc: datetime, end_utc:
         .order_by(Punch.at_utc.asc())
     ).scalars().all()
 
+
+def gross_minutes_from_punches(punches):
     total = 0
     current_in = None
     for p in punches:
@@ -568,14 +591,10 @@ def calculate_week_minutes(db, employee: Employee, ws: date, we: date) -> dict:
 
 def get_day_first_in_and_last_out(db, emp_id: int, d_local: date) -> tuple[datetime | None, datetime | None]:
     s_utc, e_utc = dt_range_utc_for_local_day(d_local)
-    punches = db.execute(
-        select(Punch)
-        .where(Punch.employee_id == emp_id)
-        .where(Punch.at_utc >= s_utc)
-        .where(Punch.at_utc < e_utc)
-        .order_by(Punch.at_utc.asc())
-    ).scalars().all()
+    return day_punch_bounds(punches_in_range(db, emp_id, s_utc, e_utc))
 
+
+def day_punch_bounds(punches):
     first_in = None
     last_out = None
     for p in punches:
@@ -1050,6 +1069,19 @@ def set_today_adjustments(emp_id: int):
         db.close()
 
 
+def time_admin_token():
+    if "time_admin_token" not in session:
+        session["time_admin_token"] = token_urlsafe(32)
+    return session["time_admin_token"]
+
+
+def require_time_admin_token():
+    token = session.get("time_admin_token")
+    submitted = request.form.get("time_admin_token", "")
+    if not token or not compare_digest(token.encode(), submitted.encode()):
+        abort(400)
+
+
 @app.get("/employees")
 @login_required
 @role_required("admin")
@@ -1057,7 +1089,13 @@ def employees():
     db = SessionLocal()
     try:
         emps = db.execute(select(Employee).order_by(Employee.name.asc())).scalars().all()
-        return render_template("employees.html", employees=emps)
+        today = datetime.now(APP_TZ).date()
+        edit_week = week_start(parse_date(request.args.get("effective_week")) or today)
+        return render_template(
+            "employees.html", employees=emps, weekdays=WEEKDAYS, edit_week=edit_week,
+            schedules={emp.id: payroll_settings(db, emp, edit_week) for emp in emps},
+            rate_input=rate_input, time_admin_token=time_admin_token(),
+        )
     finally:
         db.close()
 
@@ -1096,6 +1134,52 @@ def employees_update(emp_id: int):
         return redirect(url_for("employees"))
     finally:
         db.close()
+
+
+@app.post("/employees/<int:emp_id>/schedule")
+@login_required
+@role_required("admin")
+def employees_schedule(emp_id):
+    require_time_admin_token()
+    ws = parse_date(request.form.get("effective_week"))
+    if not ws or ws.weekday() != 0:
+        flash("Escolha uma segunda-feira para iniciar a vigência.", "error")
+        return redirect(url_for("employees"))
+    back = url_for("employees", effective_week=ws)
+
+    try:
+        rate = Decimal(request.form.get("extra_rate", "").strip().replace(",", "."))
+        if not rate.is_finite() or not (0 <= rate <= 9999) or rate != rate.quantize(Decimal("0.01")):
+            raise ValueError
+        rate_cents = int(rate * 100)
+        minutes = [int(request.form.get(f"minutes_{i}", "")) if f"workday_{i}" in request.form else 0
+                   for i in range(7)]
+        if any(f"workday_{i}" in request.form and not 1 <= m <= 1440 for i, m in enumerate(minutes)):
+            raise ValueError
+    except (InvalidOperation, ValueError):
+        flash("Informe um valor válido em euros e uma carga de 1 a 1440 minutos por dia marcado.", "error")
+        return redirect(back)
+
+    with SessionLocal() as db:
+        emp = db.get(Employee, emp_id, with_for_update=True)
+        if not emp or sum(minutes) == 0:
+            flash("Selecione a data de início e pelo menos um dia de trabalho.", "error")
+            return redirect(back)
+        key = ws.isoformat()
+        latest = latest_closed_week(db, emp_id)
+        if latest and latest.week >= key:
+            flash("Escolha uma data posterior à última semana fechada.", "error")
+            return redirect(back)
+
+        schedule = db.get(WorkSchedule, (emp_id, key))
+        if not schedule:
+            schedule = WorkSchedule(employee_id=emp_id, effective_week=key)
+            db.add(schedule)
+        schedule.day_minutes = minutes
+        schedule.rate_cents = rate_cents
+        db.commit()
+        flash(f"Escala e valor da hora extra salvos a partir de {ws:%d/%m/%Y}.", "success")
+        return redirect(back)
 
 
 # ---------------- Produtividade / bônus (admin) ----------------
@@ -1294,189 +1378,269 @@ def report():
 
 
 # ---------------- Semana (admin) ----------------
+def payroll_settings(db, emp, ws):
+    schedule = db.execute(
+        select(WorkSchedule)
+        .where(WorkSchedule.employee_id == emp.id,
+               WorkSchedule.effective_week <= ws.isoformat())
+        .order_by(WorkSchedule.effective_week.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if schedule:
+        return list(schedule.day_minutes), sum(schedule.day_minutes), schedule.rate_cents
+    minutes = [expected_minutes_for_day(emp, False, ws + timedelta(days=i)) for i in range(7)]
+    return minutes, expected_minutes_for_week(emp), DEFAULT_RATE_CENTS
+
+
+def rate_input(cents):
+    return f"{cents // 100},{cents % 100:02d}"
+
+
+def extra_amount(minutes, rate_cents):
+    cents = (Decimal(minutes * rate_cents) / 60).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    return f"€ {rate_input(int(cents))}"
+
+
+def latest_closed_week(db, emp_id, before=None):
+    query = select(PayrollWeek).where(PayrollWeek.employee_id == emp_id, PayrollWeek.closed)
+    if before:
+        query = query.where(PayrollWeek.week < before)
+    return db.execute(query.order_by(PayrollWeek.week.desc()).limit(1)).scalar_one_or_none()
+
+
+def payroll_days(db, emp, ws, minutes, saved, rate_cents):
+    expected = minutes.copy()
+    if saved and saved.swap_from is not None and minutes[saved.swap_from] and not minutes[saved.swap_to]:
+        expected[saved.swap_from], expected[saved.swap_to] = expected[saved.swap_to], expected[saved.swap_from]
+
+    keys = [(ws + timedelta(days=i)).isoformat() for i in range(7)]
+    adjustments = {
+        adj.day_local: adj for adj in db.execute(
+            select(DailyAdjustment).where(
+                DailyAdjustment.employee_id == emp.id, DailyAdjustment.day_local.in_(keys)
+            )
+        ).scalars()
+    }
+    days = []
+    for i, key in enumerate(keys):
+        d = ws + timedelta(days=i)
+        adj = adjustments.get(key)
+        lunch = int(adj.lunch_minutes or 0) if adj else 30
+        start_utc, end_utc = dt_range_utc_for_local_day(d)
+        punches = punches_in_range(db, emp.id, start_utc, end_utc)
+        first_in, last_out = day_punch_bounds(punches)
+        gross = gross_minutes_from_punches(punches)
+        net = net_minutes_for_day(gross, lunch)
+        day_off = bool(adj and adj.day_off)
+        paid = bool(day_off and adj.offday_paid)
+        justified = bool(adj and adj.justified and not day_off)
+        regular_extra = max(0, net - expected[i]) if expected[i] and not (day_off or justified) else 0
+        extra = net if day_off else regular_extra
+        days.append({
+            "key": key,
+            "date": d,
+            "label": WEEKDAYS[i],
+            "entry": to_local(first_in).strftime("%H:%M") if first_in else "",
+            "exit": to_local(last_out).strftime("%H:%M") if last_out else "",
+            "lunch": lunch,
+            "expected": expected[i],
+            "net": net,
+            "gross": gross,
+            "has_open_punch": bool(punches and punches[-1].kind == "IN"),
+            "day_off": day_off,
+            "paid": paid,
+            "justified": justified,
+            "regular_extra": regular_extra,
+            "balance": extra if day_off else 0 if justified else net - expected[i] if expected[i] else 0,
+            "extra_amount": extra_amount(extra, rate_cents),
+        })
+    return days
+
+
+def payroll_totals(days, target, opening, carry_missing, daily_overtime):
+    normal = 0
+    regular_extra = 0
+    folga_payable = 0
+    folga_paid = 0
+    for day in days:
+        if day["day_off"]:
+            normal += day["expected"]
+            if day["paid"]:
+                folga_paid += day["net"]
+            else:
+                folga_payable += day["net"]
+        elif day["justified"]:
+            normal += day["expected"]
+        elif day["expected"]:
+            daily_extra = day["regular_extra"] if daily_overtime else 0
+            normal += day["net"] - daily_extra
+            regular_extra += daily_extra
+
+    if target:
+        regular_extra += max(0, normal - target)
+
+    missing = max(0, target - normal)
+    offset = min(opening, regular_extra)
+    return {
+        "normal": normal,
+        "target": target,
+        "missing": missing,
+        "regular_extra": regular_extra,
+        "folga_payable": folga_payable,
+        "folga_paid": folga_paid,
+        "opening": opening,
+        "offset": offset,
+        "balance": opening - offset + (missing if carry_missing else 0),
+        "payable": regular_extra - offset + folga_payable,
+    }
+
+
 @app.get("/week")
 @login_required
 @role_required("admin")
 def week():
-    db = SessionLocal()
-    try:
+    with SessionLocal() as db:
         employees = db.execute(
-            select(Employee)
-            .where(Employee.active == True)
-            .order_by(Employee.name.asc())
+            select(Employee).where(Employee.active).order_by(Employee.name)
         ).scalars().all()
         if not employees:
             flash("Nenhuma funcionária cadastrada.", "error")
             return redirect(url_for("dashboard"))
 
-        emp_id = request.args.get("employee_id")
-        selected_emp = None
-        if emp_id:
-            selected_emp = db.get(Employee, int(emp_id))
-            if selected_emp and not bool(selected_emp.active):
-                selected_emp = None
-        if not selected_emp:
-            selected_emp = employees[0]
-
+        emp_id = request.args.get("employee_id", type=int)
+        emp = next((employee for employee in employees if employee.id == emp_id), employees[0])
         today = datetime.now(APP_TZ).date()
-        ws = parse_date(request.args.get("week_start") or "") or week_start(today)
-        ws = week_start(ws)
+        ws = week_start(parse_date(request.args.get("week_start")) or today)
         we = ws + timedelta(days=6)
-
-        days = []
-
-        d = ws
-        while d <= we:
-            adj = get_or_create_adjustment(db, selected_emp.id, d)
-            gross = worked_minutes_gross_for_day(db, selected_emp.id, d)
-            lunch_effective = int(adj.lunch_minutes or 0) if gross > 0 else 0
-            net = net_minutes_for_day(gross, lunch_effective)
-            exp = expected_minutes_for_day(selected_emp, bool(adj.day_off), d)
-            if bool(adj.justified) and is_regular_workday(selected_emp, d):
-                # Justificado abona o dia: não mostra falta no saldo diário.
-                bal = 0
-            else:
-                bal = net - exp
-
-            first_in, last_out = get_day_first_in_and_last_out(db, selected_emp.id, d)
-            in_local = to_local(first_in) if first_in else None
-            out_local = to_local(last_out) if last_out else None
-
-            days.append({
-                "date": d,
-                "label": ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"][d.weekday()],
-                "entry": in_local.strftime("%H:%M") if in_local else "",
-                "exit": out_local.strftime("%H:%M") if out_local else "",
-                "lunch_minutes": int(adj.lunch_minutes or 0),
-                "day_off": bool(adj.day_off),
-                "offday_paid": bool(adj.offday_paid),
-                "justified": bool(adj.justified),
-                "worked": minutes_to_hhmm(net),
-                "balance": minutes_to_hhmm(bal),
-            })
-
-            d += timedelta(days=1)
-
-        week_calc = calculate_week_minutes(db, selected_emp, ws, we)
-
-        total_net = week_calc["total_worked_minutes"]
-        total_expected = week_calc["weekly_target"]
-        week_remaining = week_calc["missing_minutes"]
-        week_extra = week_calc["total_extra_minutes"]
-        unpaid_offday_extra = week_calc["unpaid_offday_extra_minutes"]
-        paid_offday_extra = week_calc["paid_offday_extra_minutes"]
-        normal_day_extra = week_calc["extra_from_normal_days"]
-        normal_minutes = week_calc["normal_minutes"]
-
-        rate = parse_money(request.args.get("rate") or "")
-        total_pay = (week_extra / 60.0) * rate if rate > 0 else 0.0
-
-        db.commit()
-        return render_template(
-            "week.html",
-            employees=employees,
-            selected_emp=selected_emp,
-            week_start_date=ws,
-            week_end_date=we,
-            days=days,
-            total_net=minutes_to_hhmm(total_net),
-            total_expected=minutes_to_hhmm(total_expected),
-            week_remaining=minutes_to_hhmm(week_remaining),
-            week_extra=minutes_to_hhmm(week_extra),
-            week_balance=minutes_to_hhmm(week_extra),
-            unpaid_offday_extra=minutes_to_hhmm(unpaid_offday_extra),
-            paid_offday_extra=minutes_to_hhmm(paid_offday_extra),
-            normal_day_extra=minutes_to_hhmm(normal_day_extra),
-            normal_minutes=minutes_to_hhmm(normal_minutes),
-            rate=str(rate).rstrip("0").rstrip(".") if rate else "",
-            total_pay=f"{total_pay:.2f}".replace(".", ","),
+        key = ws.isoformat()
+        saved = db.get(PayrollWeek, (emp.id, key))
+        latest = latest_closed_week(db, emp.id)
+        previous = latest_closed_week(db, emp.id, before=key)
+        daily_overtime = emp.name.strip().casefold() == "josi"
+        if saved and saved.closed:
+            minutes, target, rate_cents, daily_overtime = saved.settings_at_close
+        else:
+            minutes, target, rate_cents = payroll_settings(db, emp, ws)
+        days = payroll_days(db, emp, ws, minutes, saved, rate_cents)
+        totals = payroll_totals(
+            days, target, previous.balance_after if previous else 0,
+            bool(saved and saved.carry_missing), daily_overtime,
         )
-    finally:
-        db.close()
+        return render_template(
+            "week.html", employees=employees, selected_emp=emp, ws=ws, we=we,
+            days=days, weekday_labels=WEEKDAYS, schedule=minutes, saved=saved,
+            closed=bool(saved and saved.closed),
+            needs_reopen=bool(latest and latest.week > key),
+            has_gap=bool(previous and parse_date(previous.week) < ws - timedelta(days=7)),
+            time_admin_token=time_admin_token(),
+            can_close=we < today and (not latest or latest.week < key),
+            can_reopen=bool(latest and latest.week == key), totals=totals,
+            hhmm=minutes_to_hhmm, rate=rate_input(rate_cents), rate_cents=rate_cents,
+            total_pay=extra_amount(totals["payable"], rate_cents),
+        )
 
 
 @app.post("/week/save")
 @login_required
 @role_required("admin")
 def week_save():
-    emp_id = int(request.form.get("employee_id"))
-    ws = parse_date(request.form.get("week_start")) or week_start(datetime.now(APP_TZ).date())
-    ws = week_start(ws)
-    we = ws + timedelta(days=6)
+    require_time_admin_token()
+    emp_id = request.form.get("employee_id", type=int)
+    ws = week_start(parse_date(request.form.get("week_start")) or datetime.now(APP_TZ).date())
+    key = ws.isoformat()
+    back = url_for("week", employee_id=emp_id, week_start=key)
+    action = request.form.get("action", "save")
 
-    db = SessionLocal()
-    try:
-        emp = db.get(Employee, emp_id)
-        if not emp:
+    with SessionLocal() as db:
+        emp = db.get(Employee, emp_id, with_for_update=True) if emp_id else None
+        if not emp or not emp.active:
             flash("Funcionária não encontrada.", "error")
             return redirect(url_for("week"))
 
-        d = ws
-        while d <= we:
-            key = d.strftime("%Y-%m-%d")
-            entry = request.form.get(f"entry_{key}", "")
-            exit_ = request.form.get(f"exit_{key}", "")
-            lunch = request.form.get(f"lunch_{key}", "60")
-            day_off = request.form.get(f"off_{key}") == "on"
-            offday_paid = request.form.get(f"paid_{key}") == "on"
-            justified = request.form.get(f"justified_{key}") == "on"
+        saved = db.get(PayrollWeek, (emp.id, key))
+        latest = latest_closed_week(db, emp.id)
+        if action == "reopen" and latest and latest.week == key:
+            saved.closed = False
+            saved.balance_after = None
+            saved.settings_at_close = None
+            db.commit()
+            flash("Semana reaberta.", "success")
+            return redirect(back)
 
-            replace_day_punches(db, emp_id, d, entry, exit_)
+        if ((saved and saved.closed) or (action == "close" and latest and latest.week >= key)
+                or action not in {"save", "close", "reset"}):
+            flash("Reabra as semanas fechadas mais recentes para alterar este período.", "error")
+            return redirect(back)
 
-            adj = get_or_create_adjustment(db, emp_id, d)
-            adj.lunch_minutes = parse_lunch(lunch)
-            adj.day_off = bool(day_off)
-            adj.offday_paid = bool(offday_paid) if day_off else False
-            adj.justified = bool(justified) if not day_off else False
+        if action == "close" and ws + timedelta(days=6) >= datetime.now(APP_TZ).date():
+            flash("O saldo pode ser fechado depois de terminar o domingo.", "error")
+            return redirect(back)
 
-            d += timedelta(days=1)
+        minutes, target, rate_cents = payroll_settings(db, emp, ws)
+        swap_from = request.form.get("swap_from", type=int)
+        swap_to = request.form.get("swap_to", type=int)
+        if action != "reset" and (swap_from is not None or swap_to is not None):
+            if (swap_from not in range(7) or swap_to not in range(7)
+                    or not minutes[swap_from] or minutes[swap_to]):
+                flash("Na troca, escolha um dia de trabalho e um dia de descanso da escala.", "error")
+                return redirect(back)
 
-        db.commit()
-        flash("Semana salva com sucesso.", "success")
-        return redirect(url_for("week", employee_id=emp_id, week_start=ws.strftime("%Y-%m-%d")))
-    finally:
-        db.close()
+        if not saved:
+            saved = PayrollWeek(employee_id=emp.id, week=key)
+            db.add(saved)
 
+        saved.swap_from = None if action == "reset" else swap_from
+        saved.swap_to = None if action == "reset" else swap_to
+        saved.carry_missing = action != "reset" and "carry_missing" in request.form
 
-@app.post("/week/reset")
-@login_required
-@role_required("admin")
-def week_reset():
-    emp_id = int(request.form.get("employee_id"))
-    ws = parse_date(request.form.get("week_start")) or week_start(datetime.now(APP_TZ).date())
-    ws = week_start(ws)
-    we = ws + timedelta(days=6)
+        for i in range(7):
+            d = ws + timedelta(days=i)
+            day = d.isoformat()
+            entry = request.form.get(f"entry_{day}", "")
+            exit_ = request.form.get(f"exit_{day}", "")
+            if action == "reset":
+                replace_day_punches(db, emp.id, d, "", "")
+            elif (entry, exit_) != (request.form.get(f"original_entry_{day}", ""),
+                                     request.form.get(f"original_exit_{day}", "")):
+                first_in, last_out = get_day_first_in_and_last_out(db, emp.id, d)
+                current = tuple(to_local(p).strftime("%H:%M") if p else "" for p in (first_in, last_out))
+                if current != (request.form.get(f"original_entry_{day}", ""),
+                               request.form.get(f"original_exit_{day}", "")):
+                    flash(f"As batidas de {d:%d/%m} mudaram. Confira a semana e tente novamente.", "error")
+                    return redirect(back)
+                if (entry and not parse_hhmm(entry)) or (exit_ and (
+                        not parse_hhmm(exit_) or not entry or exit_ <= entry)):
+                    flash(f"Confira a entrada e a saída de {d:%d/%m}.", "error")
+                    return redirect(back)
+                replace_day_punches(db, emp.id, d, entry, exit_)
 
-    db = SessionLocal()
-    try:
-        d = ws
-        while d <= we:
-            s_utc, e_utc = dt_range_utc_for_local_day(d)
-            db.execute(
-                delete(Punch)
-                .where(Punch.employee_id == emp_id)
-                .where(Punch.at_utc >= s_utc)
-                .where(Punch.at_utc < e_utc)
+            adj = get_or_create_adjustment(db, emp.id, d)
+            adj.lunch_minutes = 30 if action == "reset" else parse_lunch(request.form.get(f"lunch_{day}"))
+            adj.day_off = action != "reset" and f"off_{day}" in request.form
+            adj.offday_paid = adj.day_off and f"paid_{day}" in request.form
+            adj.justified = action != "reset" and not adj.day_off and f"justified_{day}" in request.form
+
+        if action == "close":
+            db.flush()
+            days = payroll_days(db, emp, ws, minutes, saved, rate_cents)
+            if any(day["has_open_punch"] for day in days):
+                flash("Preencha as saídas em falta antes de fechar a semana.", "error")
+                return redirect(back)
+            if any(day["net"] and not (day["expected"] or day["day_off"] or day["justified"]) for day in days):
+                flash("Nos dias trabalhados fora da escala, indique a troca de folga ou marque Folga.", "error")
+                return redirect(back)
+            daily_overtime = emp.name.strip().casefold() == "josi"
+            totals = payroll_totals(
+                days, target, latest.balance_after if latest else 0, saved.carry_missing, daily_overtime,
             )
-
-            key = d.strftime("%Y-%m-%d")
-            adj = db.execute(
-                select(DailyAdjustment)
-                .where(DailyAdjustment.employee_id == emp_id)
-                .where(DailyAdjustment.day_local == key)
-            ).scalar_one_or_none()
-            if adj:
-                adj.lunch_minutes = 30
-                adj.day_off = False
-                adj.offday_paid = False
-                adj.justified = False
-            d += timedelta(days=1)
+            saved.settings_at_close = [minutes, target, rate_cents, daily_overtime]
+            saved.closed = True
+            saved.balance_after = totals["balance"]
 
         db.commit()
-        flash("Semana zerada.", "success")
-        return redirect(url_for("week", employee_id=emp_id, week_start=ws.strftime("%Y-%m-%d")))
-    finally:
-        db.close()
+        flash({"save": "Semana salva.", "close": "Semana fechada. Saldo atualizado.",
+               "reset": "Semana zerada."}[action], "success")
+        return redirect(back)
 
 
 @app.errorhandler(403)
