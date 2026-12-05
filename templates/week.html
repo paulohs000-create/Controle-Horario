@@ -1,209 +1,216 @@
 {% extends "base.html" %}
 {% block title %}Semana - Ponto{% endblock %}
 {% block content %}
+<style>
+  .week-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; }
+  .week-metrics div { border-radius:8px; background:#f3f6fb; padding:12px; }
+  .week-metrics dt { font-size:13px; color:#4b5563; margin-bottom:6px; }
+  .week-metrics dd { margin:0; font-size:18px; font-weight:700; }
+  .week-checkbox { display:inline-flex; gap:7px; align-items:center; min-height:44px; margin:0; cursor:pointer; }
+  .week-checkbox input { width:20px; height:20px; margin:0; }
+  .week-fieldset { border:0; margin:0; padding:0; min-width:0; }
+  .week-fieldset legend { font-weight:700; margin-bottom:8px; padding:0; }
+  .week-table input[type="time"] { min-width:105px; padding-inline:6px; }
+  .week-table th, .week-table td { padding-inline:6px; }
+  .week-table [data-extra] { white-space:nowrap; }
+  .week-table small { display:block; margin-top:4px; white-space:normal; }
+  .week-actions { margin-top:12px; }
+  @media (max-width: 1000px) {
+    .week-table, .week-table tbody { display:block; }
+    .week-table thead { display:none; }
+    .week-table tr { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; border:1px solid #dfe5ee; border-radius:10px; padding:6px; margin-bottom:10px; }
+    .week-table td { display:block; border:0; padding:6px; min-width:0; }
+    .week-table td:first-child { grid-column:1/-1; background:#f3f6fb; border-radius:6px; }
+    .week-table td[data-label]::before { content:attr(data-label); display:block; font-size:13px; color:#4b5563; margin-bottom:5px; }
+    .week-table input[type="time"] { min-width:0; }
+    .week-table [data-day-hours] { grid-column:1/-1; }
+  }
+  @media (max-width: 480px) {
+    .week-table tr { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .week-table [data-lunch-cell] { grid-column:1/-1; }
+  }
+</style>
 
-<div class="card">
+<section class="card">
   <h2>Calculadora Semanal</h2>
-  <div class="muted">
-    Histórico fica salvo por dia (entrada/saída). O valor da hora extra é só para cálculo (não salva).
-  </div>
-</div>
-
-<div class="card">
-  <form method="get" action="{{ url_for('week') }}">
-    <div class="form-grid">
-      <div>
-        <label>Funcionária</label>
-        <select name="employee_id">
-          {% for e in employees %}
-            <option value="{{ e.id }}" {% if e.id == selected_emp.id %}selected{% endif %}>{{ e.name }}</option>
-          {% endfor %}
-        </select>
-      </div>
-
-      <div>
-        <label>Semana (segunda)</label>
-        <input type="date" name="week_start" value="{{ week_start_date.strftime('%Y-%m-%d') }}">
-      </div>
-
-      <div>
-        <label>Valor hora extra</label>
-        <input type="text" name="rate" value="{{ rate }}" placeholder="Ex: 12,50">
-      </div>
-
-      <div>
-        <button class="btn btn-primary btn-mobile-full" type="submit">Carregar</button>
-      </div>
+  <form method="get" action="{{ url_for('week') }}" class="form-grid">
+    <div><label for="employee_id">Funcionária</label>
+      <select id="employee_id" name="employee_id">
+        {% for employee in employees %}
+          <option value="{{ employee.id }}" {% if employee.id == selected_emp.id %}selected{% endif %}>{{ employee.name }}</option>
+        {% endfor %}
+      </select>
     </div>
+    <div><label for="week_start">Semana (segunda-feira)</label>
+      <input id="week_start" type="date" name="week_start" value="{{ ws }}">
+    </div>
+    <button class="btn btn-primary" type="submit">Carregar</button>
   </form>
-</div>
+  <p class="muted">{{ ws.strftime('%d/%m/%Y') }} a {{ we.strftime('%d/%m/%Y') }} · Hora extra € {{ rate }} · {% if closed %}Fechada{% else %}Em aberto{% endif %}</p>
+</section>
 
-<div class="card">
-  <form method="post" action="{{ url_for('week_save') }}">
-    <input type="hidden" name="employee_id" value="{{ selected_emp.id }}">
-    <input type="hidden" name="week_start" value="{{ week_start_date.strftime('%Y-%m-%d') }}">
+<section class="card">
+  <h3>Saldo e pagamento</h3>
+  <dl class="week-metrics">
+    <div><dt>Horas para a meta</dt><dd>{{ hhmm(totals.normal) }} / {{ hhmm(totals.target) }}</dd></div>
+    <div><dt>Falta nesta semana</dt><dd>{{ hhmm(totals.missing) }}</dd></div>
+    <div><dt>Extras dos dias normais</dt><dd>{{ hhmm(totals.regular_extra) }}</dd></div>
+    <div><dt>Folgas a pagar</dt><dd>{{ hhmm(totals.folga_payable) }}</dd></div>
+    <div><dt>Folgas já pagas</dt><dd>{{ hhmm(totals.folga_paid) }}</dd></div>
+    <div><dt>Saldo devedor anterior</dt><dd>{{ hhmm(totals.opening) }}</dd></div>
+    <div><dt>Abatimento {% if not closed %}previsto{% endif %}</dt><dd>{{ hhmm(totals.offset) }}</dd></div>
+    <div><dt>Saldo a transportar {% if not closed %}(previsto){% endif %}</dt><dd>{{ hhmm(totals.balance) }}</dd></div>
+    <div><dt>A pagar {% if not closed %}(estimativa){% endif %} · {{ hhmm(totals.payable) }}</dt><dd>{{ total_pay }}</dd></div>
+  </dl>
+</section>
 
-    <div class="table-scroll">
-      <table>
-        <thead>
-          <tr>
-            <th>Dia</th>
-            <th>Data</th>
-            <th>Entrada</th>
-            <th>Saída</th>
-            <th>Almoço</th>
-            <th>Folga?</th>
-            <th>Pago?</th>
-            <th>Justificado?</th>
-            <th>Trabalhado</th>
-            <th>Saldo (dia)</th>
-          </tr>
-        </thead>
+<form method="post" action="{{ url_for('week_save') }}" id="week-form" data-rate="{{ rate_cents }}">
+  <input type="hidden" name="time_admin_token" value="{{ time_admin_token }}">
+  <input type="hidden" name="employee_id" value="{{ selected_emp.id }}">
+  <input type="hidden" name="week_start" value="{{ ws }}">
+  <section class="card">
+    <fieldset class="week-fieldset" {% if closed %}disabled{% endif %}>
+      <legend>Troca de folga nesta semana</legend>
+      <div class="form-grid">
+        <div><label for="swap_from">Dia de trabalho que vira descanso</label>
+          <select id="swap_from" name="swap_from">
+            <option value="">Escolher</option>
+            {% for i in range(7) if schedule[i] %}
+              <option value="{{ i }}" {% if saved and saved.swap_from == i %}selected{% endif %}>{{ weekday_labels[i] }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div><label for="swap_to">Dia de descanso que vira trabalho</label>
+          <select id="swap_to" name="swap_to">
+            <option value="">Escolher</option>
+            {% for i in range(7) if not schedule[i] %}
+              <option value="{{ i }}" {% if saved and saved.swap_to == i %}selected{% endif %}>{{ weekday_labels[i] }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <p class="muted">A troca transfere a carga do dia. Use a opção Folga na linha do dia para pagar todas as horas trabalhadas em descanso ou feriado.</p>
+    </fieldset>
+  </section>
+
+  <section class="card">
+    <fieldset class="week-fieldset" {% if closed %}disabled{% endif %}>
+      <legend>Registos da semana</legend>
+      <table class="week-table">
+        <thead><tr>
+          <th>Dia</th><th>Entrada</th><th>Saída</th><th>Almoço</th><th>Folga</th><th>Pago</th><th>Justificado</th><th>Trabalhado / Previsto</th><th>Saldo</th><th>Extra do dia</th>
+        </tr></thead>
         <tbody>
           {% for d in days %}
-          {% set key = d.date.strftime('%Y-%m-%d') %}
-          <tr>
-            <td><strong>{{ d.label }}</strong></td>
-            <td>{{ key }}</td>
-
-            <td>
-              <input type="time" name="entry_{{ key }}" value="{{ d.entry }}">
+          <tr data-day="{{ loop.index0 }}" data-gross="{{ d.gross }}" data-base="{{ schedule[loop.index0] }}">
+            <td><strong>{{ d.label }}</strong> · {{ d.date.strftime('%d/%m') }}</td>
+            <td data-label="Entrada">
+              <input type="hidden" name="original_entry_{{ d.key }}" value="{{ d.entry }}">
+              <input type="time" data-entry name="entry_{{ d.key }}" value="{{ d.entry }}" aria-label="Entrada de {{ d.label }}">
             </td>
-
-            <td>
-              <input type="time" name="exit_{{ key }}" value="{{ d.exit }}">
+            <td data-label="Saída">
+              <input type="hidden" name="original_exit_{{ d.key }}" value="{{ d.exit }}">
+              <input type="time" data-exit name="exit_{{ d.key }}" value="{{ d.exit }}" aria-label="Saída de {{ d.label }}">
             </td>
-
-            <td>
-              <select name="lunch_{{ key }}">
-                <option value="0" {% if d.lunch_minutes == 0 %}selected{% endif %}>0 min</option>
-                <option value="30" {% if d.lunch_minutes == 30 %}selected{% endif %}>30 min</option>
-                <option value="60" {% if d.lunch_minutes == 60 %}selected{% endif %}>1 hora</option>
+            <td data-label="Almoço" data-lunch-cell>
+              <select data-lunch name="lunch_{{ d.key }}" aria-label="Almoço de {{ d.label }}">
+                {% for value in (0, 30, 60) %}
+                  <option value="{{ value }}" {% if d.lunch == value %}selected{% endif %}>{{ value }} min</option>
+                {% endfor %}
               </select>
             </td>
-
-            <td style="text-align:center;">
-              <input type="checkbox" name="off_{{ key }}" {% if d.day_off %}checked{% endif %} style="width:auto;">
-            </td>
-
-            <td style="text-align:center;">
-              <input type="checkbox" name="paid_{{ key }}" {% if d.offday_paid %}checked{% endif %} style="width:auto;">
-            </td>
-
-            <td style="text-align:center;">
-              <input type="checkbox" name="justified_{{ key }}" {% if d.justified %}checked{% endif %} style="width:auto;">
-            </td>
-
-            <td><strong>{{ d.worked }}</strong></td>
-
-            <td>
-              {% if d.balance.startswith('-') %}
-                <span class="neg">{{ d.balance }}</span>
-              {% else %}
-                <span class="pos">{{ d.balance }}</span>
-              {% endif %}
-            </td>
+            <td><label class="week-checkbox"><input type="checkbox" data-off name="off_{{ d.key }}" {% if d.day_off %}checked{% endif %}>Folga</label></td>
+            <td><label class="week-checkbox"><input type="checkbox" data-paid name="paid_{{ d.key }}" {% if d.paid %}checked{% endif %}>Pago</label></td>
+            <td><label class="week-checkbox"><input type="checkbox" data-justified name="justified_{{ d.key }}" {% if d.justified %}checked{% endif %}>Justificado</label></td>
+            <td data-day-hours data-label="Trabalhado / Previsto"><span data-net>{{ hhmm(d.net) }}</span> / <span data-expected>{{ hhmm(d.expected) }}</span></td>
+            <td data-label="Saldo"><strong data-balance class="{{ 'neg' if d.balance < 0 else 'pos' }}">{{ hhmm(d.balance) }}</strong></td>
+            <td data-label="Extra do dia"><strong data-extra aria-live="polite">{{ d.extra_amount }}</strong><small class="muted" data-extra-status>{% if d.paid %}Já pago{% elif d.day_off %}A pagar{% elif not d.expected and d.net and not d.justified %}Definir troca ou folga{% else %}Prévia{% endif %}</small></td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
-    </div>
+      <p class="muted">O valor diário é bruto. Em dias normais, o total a pagar segue a regra da semana. Marque <strong>Pago</strong> para registar uma folga ou um feriado pago à parte. <strong>Justificado</strong> abona a carga prevista.</p>
+    </fieldset>
+  </section>
 
-    <div class="muted" style="margin-top:10px;">
-      <strong>Pago?</strong> use somente para dias marcados como <strong>Folga</strong>, quando essas horas já foram pagas separadamente e não devem entrar no total da semana.<br>
-      <strong>Justificado?</strong> use para médico, exame ou falta abonada. O dia conta para a meta, mas não gera hora extra.
-    </div>
-
-    <div class="button-row" style="margin-top:14px;">
-      <button class="btn btn-primary" type="submit">Salvar Semana</button>
-    </div>
-  </form>
-
-  <form method="post" action="{{ url_for('week_reset') }}" style="margin-top:10px;">
-    <input type="hidden" name="employee_id" value="{{ selected_emp.id }}">
-    <input type="hidden" name="week_start" value="{{ week_start_date.strftime('%Y-%m-%d') }}">
-    <button class="btn btn-danger btn-mobile-full" type="submit">Zerar Semana</button>
-  </form>
-</div>
-
-<div class="card">
-  <h3>Resultados</h3>
-
-  <div class="muted" style="margin-bottom:10px;">
-    Semana: <strong>{{ week_start_date }}</strong> até <strong>{{ week_end_date }}</strong>
-  </div>
-
-  <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:10px;">
-    <div class="card" style="margin:0;">
-      <div class="muted">Horas normais p/ meta</div>
-      <div><strong>{{ normal_minutes }}</strong></div>
-    </div>
-
-    <div class="card" style="margin:0;">
-      <div class="muted">Extra por passar de 40h</div>
-      <div><strong>{{ normal_day_extra }}</strong></div>
-    </div>
-
-    <div class="card" style="margin:0;">
-      <div class="muted">Horas em folga (pendentes)</div>
-      <div><strong>{{ unpaid_offday_extra }}</strong></div>
-    </div>
-
-    <div class="card" style="margin:0;">
-      <div class="muted">Horas em folga (já pagas)</div>
-      <div><strong>{{ paid_offday_extra }}</strong></div>
-    </div>
-
-    <div class="card" style="margin:0;">
-      <div class="muted">Total trabalhado considerado</div>
-      <div><strong>{{ total_net }}</strong></div>
-    </div>
-
-    <div class="card" style="margin:0;">
-      <div class="muted">Meta semanal</div>
-      <div><strong>{{ total_expected }}</strong></div>
-    </div>
-
-    <div class="card" style="margin:0;">
-      <div class="muted">Falta para meta</div>
-      <div>
-        {% if week_remaining != '00:00' %}
-          <span class="neg"><strong>{{ week_remaining }}</strong></span>
-        {% else %}
-          <strong>{{ week_remaining }}</strong>
-        {% endif %}
+  <section class="card">
+    <h3>Fechamento</h3>
+    {% if not closed %}
+      <label class="week-checkbox"><input type="checkbox" name="carry_missing" {% if saved and saved.carry_missing %}checked{% endif %}>Levar a falta desta semana para o saldo devedor</label>
+      <p class="muted">Somente as extras dos dias normais abatem o saldo anterior. Salve a semana para atualizar os totais.</p>
+      {% if needs_reopen %}<p class="muted">Para fechar esta semana, reabra primeiro as semanas fechadas mais recentes.</p>
+      {% elif has_gap and can_close %}<p class="muted">Há semanas em aberto desde o último fechamento. Confira essas semanas antes de fechar esta, pois só semanas fechadas entram no saldo.</p>{% endif %}
+      <div class="button-row week-actions">
+        <button class="btn btn-primary" type="submit" name="action" value="save">Salvar semana</button>
+        {% if can_close %}<button class="btn btn-gray" type="submit" name="action" value="close">Salvar e fechar semana</button>{% endif %}
+        <button class="btn btn-danger" type="submit" name="action" value="reset" onclick="return confirm('Apagar as batidas e os ajustes desta semana?')">Zerar semana</button>
       </div>
-    </div>
+    {% elif can_reopen %}
+      <button class="btn btn-gray" type="submit" name="action" value="reopen">Reabrir semana</button>
+    {% else %}
+      <p class="muted">Reabra as semanas fechadas mais recentes para alterar este período.</p>
+    {% endif %}
+  </section>
+</form>
 
-    <div class="card" style="margin:0;">
-      <div class="muted">Hora extra total</div>
-      <div>
-        {% if week_extra != '00:00' %}
-          <span class="pos"><strong>{{ week_extra }}</strong></span>
-        {% else %}
-          <strong>{{ week_extra }}</strong>
-        {% endif %}
-      </div>
-    </div>
-  </div>
-
-  <div class="muted" style="margin-top:12px;">
-    Regra aplicada: em dias marcados como <strong>folga</strong>, todo o trabalhado conta como extra.
-    Se a folga for em um dia normal de trabalho da funcionária, o dia também continua contando como 8h para a meta semanal
-    (ex.: feriado). Se marcar <strong>Pago?</strong>, essas horas trabalhadas na folga são tratadas como já pagas e ficam fora do total a pagar.
-    Se marcar <strong>Justificado?</strong>, o dia conta para a meta semanal, mas não gera hora extra.
-  </div>
-
-  <hr style="margin:18px 0;">
-
-  <h3>Cálculo de Pagamento (uso interno)</h3>
-  <div class="muted">
-    Para recalcular, preencha “Valor hora extra” e clique em “Carregar”. (Não salva.)
-  </div>
-
-  <div style="margin-top:12px; font-size:1.2rem;">
-    <strong>Total a pagar:</strong> R$ {{ total_pay }}
-  </div>
-</div>
-
+{% if not closed %}
+<script>
+  (() => {
+    const form = document.querySelector('#week-form');
+    const rows = [...form.querySelectorAll('[data-day]')];
+    const expected = rows.map(row => Number(row.dataset.base));
+    const rate = Number(form.dataset.rate);
+    const money = new Intl.NumberFormat('pt-PT', { style: 'currency', currency: 'EUR' });
+    const minutes = value => {
+      const [hours, mins] = value.split(':').map(Number);
+      return hours * 60 + mins;
+    };
+    const hhmm = value => {
+      const absolute = Math.abs(value);
+      return (value < 0 ? '-' : '') + String(Math.floor(absolute / 60)).padStart(2, '0')
+        + ':' + String(absolute % 60).padStart(2, '0');
+    };
+    function updateDays() {
+      const planned = [...expected];
+      const from = document.querySelector('#swap_from').value;
+      const to = document.querySelector('#swap_to').value;
+      if (from !== '' && to !== '') {
+        planned[to] = planned[from];
+        planned[from] = 0;
+      }
+      rows.forEach((row, i) => {
+        const get = selector => row.querySelector(selector);
+        const entry = get('[data-entry]');
+        const exit = get('[data-exit]');
+        const lunch = get('[data-lunch]');
+        const estimated = entry.value !== entry.defaultValue || exit.value !== exit.defaultValue;
+        const gross = estimated
+          ? (minutes(exit.value) - minutes(entry.value) || 0)
+          : Number(row.dataset.gross);
+        const net = Math.max(0, gross - Number(lunch.value));
+        const off = get('[data-off]').checked;
+        const paid = get('[data-paid]');
+        const justified = get('[data-justified]');
+        paid.disabled = !off;
+        justified.disabled = off;
+        if (!off) paid.checked = false;
+        if (off) justified.checked = false;
+        const balance = off ? net : justified.checked || !planned[i] ? 0 : net - planned[i];
+        get('[data-net]').textContent = hhmm(net);
+        get('[data-expected]').textContent = hhmm(planned[i]);
+        get('[data-balance]').textContent = hhmm(balance);
+        get('[data-balance]').className = balance < 0 ? 'neg' : 'pos';
+        get('[data-extra]').textContent = money.format(Math.round(Math.max(0, balance) * rate / 60) / 100);
+        let status = 'Prévia';
+        if (paid.checked) status = 'Já pago';
+        else if (off) status = 'A pagar';
+        else if (net && !planned[i] && !justified.checked) status = 'Definir troca ou folga';
+        get('[data-extra-status]').textContent = status;
+      });
+    }
+    form.addEventListener('change', updateDays);
+    updateDays();
+  })();
+</script>
+{% endif %}
 {% endblock %}
