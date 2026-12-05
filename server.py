@@ -191,6 +191,7 @@ class DailyAdjustment(Base):
     day_off = Column(Boolean, default=False)
     offday_paid = Column(Boolean, default=False)
     justified = Column(Boolean, default=False)
+    absent = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
 
     employee = relationship("Employee", back_populates="adjustments")
 
@@ -239,6 +240,11 @@ def ensure_schema_upgrades():
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE daily_adjustments ADD COLUMN justified BOOLEAN DEFAULT FALSE;"))
             conn.execute(text("UPDATE daily_adjustments SET justified = FALSE WHERE justified IS NULL;"))
+
+    if "absent" not in daily_adjustment_cols:
+        with engine.begin() as conn:
+            conditional = "IF NOT EXISTS " if engine.dialect.name == "postgresql" else ""
+            conn.execute(text(f"ALTER TABLE daily_adjustments ADD COLUMN {conditional}absent BOOLEAN NOT NULL DEFAULT FALSE;"))
 
     employee_cols = {c["name"] for c in inspector.get_columns("employees")}
     if "active" not in employee_cols:
@@ -1408,11 +1414,15 @@ def latest_closed_week(db, emp_id, before=None):
     return db.execute(query.order_by(PayrollWeek.week.desc()).limit(1)).scalar_one_or_none()
 
 
-def payroll_days(db, emp, ws, minutes, saved, rate_cents):
+def payroll_expected_days(minutes, saved):
     expected = minutes.copy()
     if saved and saved.swap_from is not None and minutes[saved.swap_from] and not minutes[saved.swap_to]:
         expected[saved.swap_from], expected[saved.swap_to] = expected[saved.swap_to], expected[saved.swap_from]
+    return expected
 
+
+def payroll_days(db, emp, ws, minutes, saved, rate_cents):
+    expected = payroll_expected_days(minutes, saved)
     keys = [(ws + timedelta(days=i)).isoformat() for i in range(7)]
     adjustments = {
         adj.day_local: adj for adj in db.execute(
@@ -1450,6 +1460,7 @@ def payroll_days(db, emp, ws, minutes, saved, rate_cents):
             "day_off": day_off,
             "paid": paid,
             "justified": justified,
+            "absent": bool(adj and adj.absent and expected[i] and not (punches or day_off or justified)),
             "regular_extra": regular_extra,
             "balance": extra if day_off else 0 if justified else net - expected[i] if expected[i] else 0,
             "extra_amount": extra_amount(extra, rate_cents),
@@ -1479,8 +1490,20 @@ def payroll_totals(days, target, opening, carry_missing, daily_overtime):
     if target:
         regular_extra += max(0, normal - target)
 
+    marked_absences = sum(day["expected"] for day in days if day.get("absent"))
+    if marked_absences and not daily_overtime:
+        # Separe só o excesso diário necessário para compensar as faltas marcadas.
+        daily_excess = sum(day["regular_extra"] for day in days)
+        reserved = min(max(0, daily_excess - regular_extra), max(0, marked_absences - regular_extra))
+        normal = (min(normal, target) if target else normal) - reserved
+        regular_extra += reserved
+
     missing = max(0, target - normal)
-    offset = min(opening, regular_extra)
+    absence_offset = min(marked_absences, regular_extra)
+    absence_remaining = marked_absences - absence_offset
+    remaining_extra = regular_extra - absence_offset
+    offset = min(opening, remaining_extra)
+    carryable = absence_remaining if marked_absences else missing
     return {
         "normal": normal,
         "target": target,
@@ -1490,8 +1513,11 @@ def payroll_totals(days, target, opening, carry_missing, daily_overtime):
         "folga_paid": folga_paid,
         "opening": opening,
         "offset": offset,
-        "balance": opening - offset + (missing if carry_missing else 0),
-        "payable": regular_extra - offset + folga_payable,
+        "marked_absences": marked_absences,
+        "absence_offset": absence_offset,
+        "absence_remaining": absence_remaining,
+        "balance": opening - offset + (carryable if carry_missing else 0),
+        "payable": remaining_extra - offset + folga_payable,
     }
 
 
@@ -1606,6 +1632,7 @@ def week_save():
             return redirect(back)
 
         saved.carry_missing = action != "reset" and "carry_missing" in request.form
+        expected_days = payroll_expected_days(minutes, saved)
 
         for i in range(7):
             d = ws + timedelta(days=i)
@@ -1633,6 +1660,14 @@ def week_save():
             adj.day_off = action != "reset" and f"off_{day}" in request.form
             adj.offday_paid = adj.day_off and f"paid_{day}" in request.form
             adj.justified = action != "reset" and not adj.day_off and f"justified_{day}" in request.form
+            adj.absent = action != "reset" and f"absent_{day}" in request.form
+            if adj.absent:
+                db.flush()
+                start_utc, end_utc = dt_range_utc_for_local_day(d)
+                if (not expected_days[i] or adj.day_off or adj.justified or
+                        punches_in_range(db, emp.id, start_utc, end_utc)):
+                    flash(f"Marque Falta em {d:%d/%m} somente se houver jornada prevista e nenhuma batida, folga ou justificativa.", "error")
+                    return redirect(back)
 
         if action == "close":
             db.flush()

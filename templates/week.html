@@ -10,7 +10,7 @@
   .week-checkbox input { width:20px; height:20px; margin:0; }
   .week-fieldset { border:0; margin:0; padding:0; min-width:0; }
   .week-fieldset legend { font-weight:700; margin-bottom:8px; padding:0; }
-  .week-table input[type="time"] { min-width:105px; padding-inline:6px; }
+  .week-table input[type="time"] { min-width:95px; padding-inline:6px; }
   .week-table th, .week-table td { padding-inline:6px; }
   .week-table [data-extra] { white-space:nowrap; }
   .week-table small { display:block; margin-top:4px; white-space:normal; }
@@ -89,6 +89,11 @@
     <div><dt>Horas para a meta</dt><dd>{{ hhmm(totals.normal) }} / {{ hhmm(totals.target) }}</dd></div>
     <div><dt>Falta nesta semana</dt><dd>{{ hhmm(totals.missing) }}</dd></div>
     <div><dt>Extras dos dias normais</dt><dd>{{ hhmm(totals.regular_extra) }}</dd></div>
+    {% if totals.marked_absences %}
+      <div><dt>Faltas marcadas</dt><dd>{{ hhmm(totals.marked_absences) }}</dd></div>
+      <div><dt>Compensadas com extras desta semana</dt><dd>{{ hhmm(totals.absence_offset) }}</dd></div>
+      <div><dt>Faltas marcadas por compensar</dt><dd>{{ hhmm(totals.absence_remaining) }}</dd></div>
+    {% endif %}
     <div><dt>Folgas a pagar</dt><dd>{{ hhmm(totals.folga_payable) }}</dd></div>
     <div><dt>Folgas já pagas</dt><dd>{{ hhmm(totals.folga_paid) }}</dd></div>
     <div><dt>Saldo devedor anterior</dt><dd>{{ hhmm(totals.opening) }}</dd></div>
@@ -107,7 +112,7 @@
       <legend>Registos da semana</legend>
       <table class="week-table">
         <thead><tr>
-          <th>Dia</th><th>Entrada</th><th>Saída</th><th>Almoço</th><th>Folga</th><th>Pago</th><th>Justificado</th><th>Trabalhado / Previsto</th><th>Saldo</th><th>Extra do dia</th>
+          <th>Dia</th><th>Entrada</th><th>Saída</th><th>Almoço</th><th>Folga</th><th>Pago</th><th>Justificado</th><th>Falta</th><th>Trabalhado / Previsto</th><th>Saldo</th><th>Extra do dia</th>
         </tr></thead>
         <tbody>
           {% for d in days %}
@@ -131,6 +136,7 @@
             <td><label class="week-checkbox"><input type="checkbox" data-off name="off_{{ d.key }}" {% if d.day_off %}checked{% endif %}>Folga</label></td>
             <td><label class="week-checkbox"><input type="checkbox" data-paid name="paid_{{ d.key }}" {% if d.paid %}checked{% endif %}>Pago</label></td>
             <td><label class="week-checkbox"><input type="checkbox" data-justified name="justified_{{ d.key }}" {% if d.justified %}checked{% endif %}>Justificado</label></td>
+            <td><label class="week-checkbox"><input type="checkbox" data-absent name="absent_{{ d.key }}" {% if d.absent %}checked{% endif %}>Falta</label></td>
             <td data-day-hours data-label="Trabalhado / Previsto"><span data-net>{{ hhmm(d.net) }}</span> / <span data-expected>{{ hhmm(d.expected) }}</span></td>
             <td data-label="Saldo"><strong data-balance class="{{ 'neg' if d.balance < 0 else 'pos' }}">{{ hhmm(d.balance) }}</strong></td>
             <td data-label="Extra do dia"><strong data-extra aria-live="polite"><span data-extra-time>{{ hhmm([d.balance, 0]|max) }}</span> · <span data-extra-money>{{ d.extra_amount }}</span></strong><small class="muted" data-extra-status>{% if d.paid %}Já pago{% elif d.day_off %}A pagar{% elif not d.expected and d.net and not d.justified %}Definir troca ou folga{% else %}Prévia{% endif %}</small></td>
@@ -152,7 +158,7 @@
     {% endif %}
     {% if not closed %}
       <label class="week-checkbox"><input type="checkbox" name="carry_missing" {% if saved and saved.carry_missing %}checked{% endif %}>Levar a falta desta semana para o saldo devedor</label>
-      <p class="muted">Somente as extras dos dias normais abatem o saldo anterior. Salve a semana para atualizar os totais.</p>
+      <p class="muted">Quando houver dias marcados como Falta, as extras dos dias normais compensam primeiro essas faltas. Ao marcar a opção acima, só o restante das faltas marcadas é levado para o saldo. Salve a semana para atualizar os totais.</p>
       {% if latest_closed_start %}<p class="muted">Para fechar esta semana, reabra primeiro as semanas fechadas mais recentes.</p>
       {% elif has_gap and can_close %}<p class="muted">Há semanas em aberto desde o último fechamento. Confira essas semanas antes de fechar esta, pois só semanas fechadas entram no saldo.</p>{% endif %}
       <div class="button-row week-actions">
@@ -238,6 +244,9 @@
         const off = get('[data-off]').checked;
         const paid = get('[data-paid]');
         const justified = get('[data-justified]');
+        const absent = get('[data-absent]');
+        absent.disabled = !planned[i] || off || justified.checked || !!(entry.value || exit.value);
+        if (absent.disabled) absent.checked = false;
         paid.disabled = !off;
         justified.disabled = off;
         if (!off) paid.checked = false;
