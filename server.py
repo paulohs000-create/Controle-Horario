@@ -1568,7 +1568,7 @@ def week_save():
             return redirect(back)
 
         if ((saved and saved.closed) or (action == "close" and latest and latest.week >= key)
-                or action not in {"save", "close", "reset"}):
+                or action not in {"save", "close", "reset", "swap"}):
             flash("Reabra as semanas fechadas mais recentes para alterar este período.", "error")
             return redirect(back)
 
@@ -1577,9 +1577,10 @@ def week_save():
             return redirect(back)
 
         minutes, target, rate_cents = payroll_settings(db, emp, ws)
+        swap_fields_present = action == "swap" or "swap_from" in request.form or "swap_to" in request.form
         swap_from = request.form.get("swap_from", type=int)
         swap_to = request.form.get("swap_to", type=int)
-        if action != "reset" and (swap_from is not None or swap_to is not None):
+        if action != "reset" and swap_fields_present and (request.form.get("swap_from") or request.form.get("swap_to")):
             if (swap_from not in range(7) or swap_to not in range(7)
                     or not minutes[swap_from] or minutes[swap_to]):
                 flash("Na troca, escolha um dia de trabalho e um dia de descanso da escala.", "error")
@@ -1589,8 +1590,14 @@ def week_save():
             saved = PayrollWeek(employee_id=emp.id, week=key)
             db.add(saved)
 
-        saved.swap_from = None if action == "reset" else swap_from
-        saved.swap_to = None if action == "reset" else swap_to
+        if action == "reset" or swap_fields_present:
+            saved.swap_from = None if action == "reset" else swap_from
+            saved.swap_to = None if action == "reset" else swap_to
+        if action == "swap":
+            db.commit()
+            flash("Troca de folga salva." if swap_from is not None else "Troca de folga removida.", "success")
+            return redirect(back)
+
         saved.carry_missing = action != "reset" and "carry_missing" in request.form
 
         for i in range(7):

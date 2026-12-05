@@ -33,7 +33,7 @@
 
 <section class="card">
   <h2>Calculadora Semanal</h2>
-  <form method="get" action="{{ url_for('week') }}" class="form-grid">
+  <form method="get" action="{{ url_for('week') }}" class="form-grid" id="week-filter">
     <div><label for="employee_id">Funcionária</label>
       <select id="employee_id" name="employee_id">
         {% for employee in employees %}
@@ -42,12 +42,46 @@
       </select>
     </div>
     <div><label for="week_start">Semana (segunda-feira)</label>
-      <input id="week_start" type="date" name="week_start" value="{{ ws }}">
+      <input id="week_start" type="date" name="week_start" value="{{ ws }}" required>
     </div>
-    <button class="btn btn-primary" type="submit">Carregar</button>
   </form>
   <p class="muted">{{ ws.strftime('%d/%m/%Y') }} a {{ we.strftime('%d/%m/%Y') }} · Hora extra € {{ rate }} · {% if closed %}Fechada{% else %}Em aberto{% endif %}</p>
 </section>
+
+<form method="post" action="{{ url_for('week_save') }}" class="card" id="swap-form">
+  <input type="hidden" name="time_admin_token" value="{{ time_admin_token }}">
+  <input type="hidden" name="employee_id" value="{{ selected_emp.id }}">
+  <input type="hidden" name="week_start" value="{{ ws }}">
+    <fieldset class="week-fieldset" {% if closed %}disabled{% endif %}>
+      <legend>Troca de folga nesta semana</legend>
+      <div class="form-grid">
+        <div><label for="swap_from">Dia que vai folgar</label>
+          <select id="swap_from" name="swap_from">
+            <option value="">Escolher</option>
+            {% for i in range(7) if schedule[i] %}
+              <option value="{{ i }}" {% if saved and saved.swap_from == i %}selected{% endif %}>{{ weekday_labels[i] }} · {{ days[i].date.strftime('%d/%m') }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div><label for="swap_to">Dia que vai trabalhar</label>
+          <select id="swap_to" name="swap_to">
+            <option value="">Escolher</option>
+            {% for i in range(7) if not schedule[i] %}
+              <option value="{{ i }}" {% if saved and saved.swap_to == i %}selected{% endif %}>{{ weekday_labels[i] }} · {{ days[i].date.strftime('%d/%m') }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <p class="muted" id="swap-status" aria-live="polite">
+        {% if saved and saved.swap_from is not none and days[saved.swap_to].expected %}
+          Troca salva. {{ weekday_labels[saved.swap_to] }} passa a ter {{ hhmm(days[saved.swap_to].expected) }} previstas.
+        {% else %}
+          Escolha os dois dias para transferir a carga prevista.
+        {% endif %}
+      </p>
+      {% if not closed %}<button class="btn btn-primary btn-mobile-full" type="submit" name="action" value="swap">Salvar troca de folga</button>{% endif %}
+    </fieldset>
+  </form>
 
 <section class="card">
   <h3>Saldo e pagamento</h3>
@@ -68,31 +102,6 @@
   <input type="hidden" name="time_admin_token" value="{{ time_admin_token }}">
   <input type="hidden" name="employee_id" value="{{ selected_emp.id }}">
   <input type="hidden" name="week_start" value="{{ ws }}">
-  <section class="card">
-    <fieldset class="week-fieldset" {% if closed %}disabled{% endif %}>
-      <legend>Troca de folga nesta semana</legend>
-      <div class="form-grid">
-        <div><label for="swap_from">Dia de trabalho que vira descanso</label>
-          <select id="swap_from" name="swap_from">
-            <option value="">Escolher</option>
-            {% for i in range(7) if schedule[i] %}
-              <option value="{{ i }}" {% if saved and saved.swap_from == i %}selected{% endif %}>{{ weekday_labels[i] }}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div><label for="swap_to">Dia de descanso que vira trabalho</label>
-          <select id="swap_to" name="swap_to">
-            <option value="">Escolher</option>
-            {% for i in range(7) if not schedule[i] %}
-              <option value="{{ i }}" {% if saved and saved.swap_to == i %}selected{% endif %}>{{ weekday_labels[i] }}</option>
-            {% endfor %}
-          </select>
-        </div>
-      </div>
-      <p class="muted">A troca transfere a carga do dia. Use a opção Folga na linha do dia para pagar todas as horas trabalhadas em descanso ou feriado.</p>
-    </fieldset>
-  </section>
-
   <section class="card">
     <fieldset class="week-fieldset" {% if closed %}disabled{% endif %}>
       <legend>Registos da semana</legend>
@@ -124,7 +133,7 @@
             <td><label class="week-checkbox"><input type="checkbox" data-justified name="justified_{{ d.key }}" {% if d.justified %}checked{% endif %}>Justificado</label></td>
             <td data-day-hours data-label="Trabalhado / Previsto"><span data-net>{{ hhmm(d.net) }}</span> / <span data-expected>{{ hhmm(d.expected) }}</span></td>
             <td data-label="Saldo"><strong data-balance class="{{ 'neg' if d.balance < 0 else 'pos' }}">{{ hhmm(d.balance) }}</strong></td>
-            <td data-label="Extra do dia"><strong data-extra aria-live="polite">{{ d.extra_amount }}</strong><small class="muted" data-extra-status>{% if d.paid %}Já pago{% elif d.day_off %}A pagar{% elif not d.expected and d.net and not d.justified %}Definir troca ou folga{% else %}Prévia{% endif %}</small></td>
+            <td data-label="Extra do dia"><strong data-extra aria-live="polite"><span data-extra-time>{{ hhmm([d.balance, 0]|max) }}</span> · <span data-extra-money>{{ d.extra_amount }}</span></strong><small class="muted" data-extra-status>{% if d.paid %}Já pago{% elif d.day_off %}A pagar{% elif not d.expected and d.net and not d.justified %}Definir troca ou folga{% else %}Prévia{% endif %}</small></td>
           </tr>
           {% endfor %}
         </tbody>
@@ -153,10 +162,38 @@
   </section>
 </form>
 
-{% if not closed %}
 <script>
   (() => {
+    const filter = document.querySelector('#week-filter');
     const form = document.querySelector('#week-form');
+    const swap = document.querySelector('#swap-form');
+    const from = document.querySelector('#swap_from');
+    const to = document.querySelector('#swap_to');
+    const status = document.querySelector('#swap-status');
+    const savedStatus = status.textContent.trim();
+    const snapshot = element => new URLSearchParams(new FormData(element)).toString();
+    let savedRows = snapshot(form);
+    const savedSwap = snapshot(swap);
+    const dirtyRows = () => snapshot(form) !== savedRows;
+    const dirtySwap = () => snapshot(swap) !== savedSwap;
+    const discard = () => window.confirm('Há alterações por salvar. Deseja descartá-las?');
+
+    filter.addEventListener('change', () => {
+      if (!filter.checkValidity()) return;
+      if ((dirtyRows() || dirtySwap()) && !discard()) {
+        filter.reset();
+        return;
+      }
+      filter.requestSubmit();
+    });
+    swap.addEventListener('submit', event => {
+      if (dirtyRows() && !discard()) event.preventDefault();
+    });
+    form.addEventListener('submit', event => {
+      if (event.submitter?.value !== 'reset' && dirtySwap() && !discard()) event.preventDefault();
+    });
+    if (from.disabled || from.closest('fieldset').disabled) return;
+
     const rows = [...form.querySelectorAll('[data-day]')];
     const expected = rows.map(row => Number(row.dataset.base));
     const rate = Number(form.dataset.rate);
@@ -172,12 +209,17 @@
     };
     function updateDays() {
       const planned = [...expected];
-      const from = document.querySelector('#swap_from').value;
-      const to = document.querySelector('#swap_to').value;
-      if (from !== '' && to !== '') {
-        planned[to] = planned[from];
-        planned[from] = 0;
+      const source = from.value;
+      const destination = to.value;
+      const complete = source !== '' && destination !== '';
+      if (complete) {
+        planned[destination] = planned[source];
+        planned[source] = 0;
       }
+      if (!dirtySwap()) status.textContent = savedStatus;
+      else if (complete) status.textContent = 'Prévia aplicada aos registos abaixo. Salve a troca para atualizar o total da semana.';
+      else if (source !== '' || destination !== '') status.textContent = 'Escolha o outro dia para concluir a troca.';
+      else status.textContent = 'Salve para remover a troca de folga.';
       rows.forEach((row, i) => {
         const get = selector => row.querySelector(selector);
         const entry = get('[data-entry]');
@@ -200,7 +242,9 @@
         get('[data-expected]').textContent = hhmm(planned[i]);
         get('[data-balance]').textContent = hhmm(balance);
         get('[data-balance]').className = balance < 0 ? 'neg' : 'pos';
-        get('[data-extra]').textContent = money.format(Math.round(Math.max(0, balance) * rate / 60) / 100);
+        const extra = Math.max(0, balance);
+        get('[data-extra-time]').textContent = hhmm(extra);
+        get('[data-extra-money]').textContent = money.format(Math.round(extra * rate / 60) / 100);
         let status = 'Prévia';
         if (paid.checked) status = 'Já pago';
         else if (off) status = 'A pagar';
@@ -209,8 +253,9 @@
       });
     }
     form.addEventListener('change', updateDays);
+    swap.addEventListener('change', updateDays);
     updateDays();
+    savedRows = snapshot(form);
   })();
 </script>
-{% endif %}
 {% endblock %}
