@@ -1515,6 +1515,8 @@ def week():
         key = ws.isoformat()
         saved = db.get(PayrollWeek, (emp.id, key))
         latest = latest_closed_week(db, emp.id)
+        latest_closed_start = parse_date(latest.week) if latest and latest.week > key else None
+        return_week = parse_date(request.args.get("return_week"))
         previous = latest_closed_week(db, emp.id, before=key)
         daily_overtime = emp.name.strip().casefold() == "josi"
         if saved and saved.closed:
@@ -1530,7 +1532,8 @@ def week():
             "week.html", employees=employees, selected_emp=emp, ws=ws, we=we,
             days=days, weekday_labels=WEEKDAYS, schedule=minutes, saved=saved,
             closed=bool(saved and saved.closed),
-            needs_reopen=bool(latest and latest.week > key),
+            latest_closed_start=latest_closed_start,
+            return_week=return_week if return_week and return_week < ws else None,
             has_gap=bool(previous and parse_date(previous.week) < ws - timedelta(days=7)),
             time_admin_token=time_admin_token(),
             can_close=we < today and (not latest or latest.week < key),
@@ -1565,6 +1568,10 @@ def week_save():
             saved.settings_at_close = None
             db.commit()
             flash("Semana reaberta.", "success")
+            return_week = parse_date(request.form.get("return_week"))
+            if return_week and return_week < ws:
+                return redirect(url_for("week", employee_id=emp_id, week_start=week_start(return_week),
+                                        _anchor="week-closing"))
             return redirect(back)
 
         if ((saved and saved.closed) or (action == "close" and latest and latest.week >= key)
