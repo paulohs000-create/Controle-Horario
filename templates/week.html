@@ -92,7 +92,7 @@
     {% if totals.marked_absences %}
       <div><dt>Faltas marcadas</dt><dd>{{ hhmm(totals.marked_absences) }}</dd></div>
       <div><dt>Compensadas com extras desta semana</dt><dd>{{ hhmm(totals.absence_offset) }}</dd></div>
-      <div><dt>Faltas marcadas por compensar</dt><dd>{{ hhmm(totals.absence_remaining) }}</dd></div>
+      <div><dt>Horas por compensar</dt><dd>{{ hhmm(totals.absence_remaining) }}</dd></div>
     {% endif %}
     <div><dt>Folgas a pagar</dt><dd>{{ hhmm(totals.folga_payable) }}</dd></div>
     <div><dt>Folgas já pagas</dt><dd>{{ hhmm(totals.folga_paid) }}</dd></div>
@@ -157,8 +157,8 @@
       </a>
     {% endif %}
     {% if not closed %}
-      <label class="week-checkbox"><input type="checkbox" name="carry_missing" {% if saved and saved.carry_missing %}checked{% endif %}>Levar a falta desta semana para o saldo devedor</label>
-      <p class="muted">Quando houver dias marcados como Falta, as extras dos dias normais compensam primeiro essas faltas. Ao marcar a opção acima, só o restante das faltas marcadas é levado para o saldo. Salve a semana para atualizar os totais.</p>
+      <label class="week-checkbox"><input type="checkbox" name="carry_missing" {% if saved and saved.carry_missing %}checked{% endif %}>Levar as horas por compensar para a próxima semana</label>
+      <p class="muted">Quando houver dias marcados como Falta, as extras dos dias normais compensam primeiro essas faltas. Ao marcar a opção acima, as horas por compensar dessas faltas passam para a próxima semana. Salve a semana para atualizar os totais.</p>
       {% if latest_closed_start %}<p class="muted">Para fechar esta semana, reabra primeiro as semanas fechadas mais recentes.</p>
       {% elif has_gap and can_close %}<p class="muted">Há semanas em aberto desde o último fechamento. Confira essas semanas antes de fechar esta, pois só semanas fechadas entram no saldo.</p>{% endif %}
       <div class="button-row week-actions">
