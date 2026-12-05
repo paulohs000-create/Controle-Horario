@@ -142,12 +142,18 @@
     </fieldset>
   </section>
 
-  <section class="card">
+  <section class="card" id="week-closing">
     <h3>Fechamento</h3>
+    {% if latest_closed_start %}
+      <p class="muted">O botão de reabertura fica na última semana fechada desta funcionária.</p>
+      <a class="btn btn-gray btn-mobile-full" href="{{ url_for('week', employee_id=selected_emp.id, week_start=latest_closed_start, return_week=ws, _anchor='week-closing') }}">
+        Ir para a última semana fechada ({{ latest_closed_start.strftime('%d/%m/%Y') }})
+      </a>
+    {% endif %}
     {% if not closed %}
       <label class="week-checkbox"><input type="checkbox" name="carry_missing" {% if saved and saved.carry_missing %}checked{% endif %}>Levar a falta desta semana para o saldo devedor</label>
       <p class="muted">Somente as extras dos dias normais abatem o saldo anterior. Salve a semana para atualizar os totais.</p>
-      {% if needs_reopen %}<p class="muted">Para fechar esta semana, reabra primeiro as semanas fechadas mais recentes.</p>
+      {% if latest_closed_start %}<p class="muted">Para fechar esta semana, reabra primeiro as semanas fechadas mais recentes.</p>
       {% elif has_gap and can_close %}<p class="muted">Há semanas em aberto desde o último fechamento. Confira essas semanas antes de fechar esta, pois só semanas fechadas entram no saldo.</p>{% endif %}
       <div class="button-row week-actions">
         <button class="btn btn-primary" type="submit" name="action" value="save">Salvar semana</button>
@@ -155,9 +161,8 @@
         <button class="btn btn-danger" type="submit" name="action" value="reset" onclick="return confirm('Apagar as batidas e os ajustes desta semana?')">Zerar semana</button>
       </div>
     {% elif can_reopen %}
-      <button class="btn btn-gray" type="submit" name="action" value="reopen">Reabrir semana</button>
-    {% else %}
-      <p class="muted">Reabra as semanas fechadas mais recentes para alterar este período.</p>
+      {% if return_week %}<input type="hidden" name="return_week" value="{{ return_week }}">{% endif %}
+      <button class="btn btn-gray btn-mobile-full" type="submit" name="action" value="reopen">Reabrir semana</button>
     {% endif %}
   </section>
 </form>
