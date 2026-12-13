@@ -1697,6 +1697,44 @@ def forbidden(_):
     return "Acesso negado.", 403
 
 
+
+@app.get("/api/integrations/service-timing")
+def service_timing_punches():
+    """Read-only integration, limited to two employees and 60 Lisbon dates."""
+    expected = os.environ.get("SERVICE_TIMING_TOKEN", "")
+    supplied = request.headers.get("Authorization", "")
+    if not expected or not compare_digest(supplied, "Bearer " + expected):
+        abort(401)
+    today = datetime.now(APP_TZ).date()
+    first_day = today - timedelta(days=59)
+    start, _ = dt_range_utc_for_local_day(first_day)
+    _, end = dt_range_utc_for_local_day(today)
+    with SessionLocal() as db:
+        rows = db.execute(
+            select(Employee.name, Punch.id, Punch.kind, Punch.at_utc)
+            .join(Punch, Punch.employee_id == Employee.id)
+            .where(
+                Employee.name.in_(["Marly", "Marli", "Luziane"]),
+                Punch.at_utc >= start, Punch.at_utc < end,
+            )
+            .order_by(Punch.at_utc, Punch.id)
+        ).all()
+    from flask import jsonify
+    response = jsonify({
+        "timezone": "Europe/Lisbon",
+        "from": first_day.isoformat(),
+        "to": today.isoformat(),
+        "punches": [
+            {"employee": name, "kind": kind, "at": (
+                at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at
+            ).isoformat()}
+            for name, punch_id, kind, at in rows
+        ],
+    })
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8080"))
     app.run(host="0.0.0.0", port=port, debug=True)
