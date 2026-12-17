@@ -1698,6 +1698,44 @@ def forbidden(_):
 
 
 
+def planning_schedule(today):
+    """Read-only projection for the authenticated shop. No payroll amounts."""
+    from flask import jsonify
+    names = {"Marly": "marli", "Marli": "marli", "Luziane": "lu", "Josi": "josi"}
+    dates = [(today + timedelta(days=i)).isoformat() for i in range(35)]
+    result = {key: {} for key in dates}
+    with SessionLocal() as db:
+        employees = db.execute(select(Employee).where(
+            Employee.active, Employee.name.in_(list(names)))).scalars().all()
+        for emp in employees:
+            adjustments = {a.day_local: a for a in db.execute(select(DailyAdjustment).where(
+                DailyAdjustment.employee_id == emp.id,
+                DailyAdjustment.day_local.in_(dates))).scalars()}
+            for offset in range(0, 42, 7):
+                ws = week_start(today) + timedelta(days=offset)
+                if ws.isoformat() > dates[-1]:
+                    break
+                minutes, _, _ = payroll_settings(db, emp, ws)
+                saved = db.get(PayrollWeek, (emp.id, ws.isoformat()))
+                for i, planned in enumerate(payroll_expected_days(minutes, saved)):
+                    key = (ws + timedelta(days=i)).isoformat()
+                    if key not in result:
+                        continue
+                    adj = adjustments.get(key)
+                    if adj and (adj.day_off or adj.absent):
+                        planned = 0
+                    result[key][names[emp.name]] = {"minutes": planned}
+            punches = punches_in_range(db, emp.id, *dt_range_utc_for_local_day(today))
+            first, _ = day_punch_bounds(punches)
+            if first:
+                local = (first if first.tzinfo else first.replace(tzinfo=timezone.utc)).astimezone(APP_TZ)
+                result[dates[0]][names[emp.name]].update(
+                    entry=local.strftime("%H:%M"), present=punches[-1].kind == "IN")
+    response = jsonify(days=result)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.get("/api/integrations/service-timing")
 def service_timing_punches():
     """Read-only integration, limited to two employees and 60 Lisbon dates."""
@@ -1706,6 +1744,8 @@ def service_timing_punches():
     if not expected or not compare_digest(supplied, "Bearer " + expected):
         abort(401)
     today = datetime.now(APP_TZ).date()
+    if request.args.get("planning") == "1":
+        return planning_schedule(today)
     first_day = today - timedelta(days=59)
     start, _ = dt_range_utc_for_local_day(first_day)
     _, end = dt_range_utc_for_local_day(today)
